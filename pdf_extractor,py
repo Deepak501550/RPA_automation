@@ -1,0 +1,358 @@
+import tkinter as tk
+from tkinter import filedialog, scrolledtext, messagebox, ttk
+from PyPDF2 import PdfReader
+from docx import Document
+import xml.etree.ElementTree as ET
+import re
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+import time
+from selenium.webdriver.chrome.options import Options
+
+# --- Enhanced Extraction Functions with Improved Accuracy ---
+def extract_text_from_pdf(pdf_path):
+    text = ""
+    reader = PdfReader(pdf_path)
+    for page in reader.pages:
+        page_text = page.extract_text()
+        if page_text:
+            text += page_text + "\n"
+    return text
+
+def extract_text_from_docx(docx_path):
+    doc = Document(docx_path)
+    text = "\n".join([para.text for para in doc.paragraphs])
+    return text
+
+def extract_text_from_xml(xml_path):
+    tree = ET.parse(xml_path)
+    root = tree.getroot()
+    text = []
+    for elem in root.iter():
+        if elem.text and elem.text.strip():
+            text.append(elem.text.strip())
+    return "\n".join(text)
+
+def extract_personal_info(text):
+    """Enhanced extraction with better name and ZIP code patterns"""
+    results = {
+        'first_name': '',
+        'last_name': '',
+        'email': '',
+        'phone': '',
+        'address': '',
+        'city': '',
+        'state': '',
+        'zip_code': ''
+    }
+    
+    # Improved name extraction - looks for common name patterns
+    name_pattern = r'(?:(?:^|\n)\s*|Name:\s*)([A-Z][a-z]+)\s+([A-Z][a-z][a-zA-Z\-]+)(?:\s|,|$)'
+    name_match = re.search(name_pattern, text)
+    if name_match:
+        results['first_name'] = name_match.group(1).strip()
+        results['last_name'] = name_match.group(2).strip()
+    
+    # Fallback for names in "Last, First" format
+    if not results['first_name']:
+        last_first_pattern = r'([A-Z][a-zA-Z\-]+),\s*([A-Z][a-z]+)'
+        last_first_match = re.search(last_first_pattern, text)
+        if last_first_match:
+            results['last_name'] = last_first_match.group(1).strip()
+            results['first_name'] = last_first_match.group(2).strip()
+    
+    # Email extraction
+    email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+    email_match = re.search(email_pattern, text)
+    if email_match:
+        results['email'] = email_match.group(0)
+    
+    # Phone extraction (more robust pattern)
+    phone_pattern = r'(?:\+?\d{1,2}\s*)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b'
+    phone_match = re.search(phone_pattern, text)
+    if phone_match:
+        results['phone'] = re.sub(r'[^\d+]', '', phone_match.group(0))
+    
+    # Address extraction with improved ZIP code detection
+    address_pattern = (
+        r'(\d+\s+[\w\s]+(?:\s+(?:Ave|St|Rd|Dr|Blvd|Ln))?)'  # Street address
+        r'(?:\n|,)\s*([\w\s]+?)\s*,\s*([A-Z]{2})'  # City, State
+        r'\s*(\d{5}(?:-\d{4})?)?'  # ZIP code
+    )
+    address_match = re.search(address_pattern, text, re.MULTILINE)
+    if address_match:
+        results['address'] = address_match.group(1).strip()
+        results['city'] = address_match.group(2).strip()
+        results['state'] = address_match.group(3).strip()
+        if address_match.group(4):
+            results['zip_code'] = address_match.group(4).strip()
+    
+    # Additional ZIP code extraction (standalone pattern)
+    if not results['zip_code']:
+        zip_pattern = r'\b\d{5}(?:-\d{4})?\b'
+        zip_match = re.search(zip_pattern, text)
+        if zip_match:
+            results['zip_code'] = zip_match.group(0)
+    
+    return results
+
+def analyze_fields(text):
+    info = extract_personal_info(text)
+    result = "Extracted Information:\n"
+    result += f"First Name: {info['first_name']}\n"
+    result += f"Last Name: {info['last_name']}\n"
+    result += f"Email: {info['email']}\n"
+    result += f"Phone: {info['phone']}\n"
+    result += f"Address: {info['address']}\n"
+    result += f"City: {info['city']}\n"
+    result += f"State: {info['state']}\n"
+    result += f"ZIP Code: {info['zip_code']}\n"
+    return result, info
+
+# --- Web Automation Class with Enhanced Field Filling ---
+class WebAutomator:
+    def __init__(self):
+        self.driver = None
+        chrome_options = Options()
+        chrome_options.add_argument("--start-maximized")
+        self.chrome_options = chrome_options
+    
+    def start_browser(self):
+        if not self.driver:
+            try:
+                self.driver = webdriver.Chrome(options=self.chrome_options)
+                return True
+            except Exception as e:
+                messagebox.showerror("Browser Error", f"Failed to start browser: {e}")
+                return False
+        return True
+    
+    def fill_website_form(self, url, form_data):
+        if not self.start_browser():
+            return False
+        
+        try:
+            self.driver.get(url)
+            time.sleep(2)  # Wait for page to load
+            
+            # Fill form fields with error handling for each field
+            self.safe_fill_field("input[name='firstName'], input[name='firstname'], input#firstName, input#firstname", 
+                                form_data['first_name'])
+            self.safe_fill_field("input[name='lastName'], input[name='lastname'], input#lastName, input#lastname", 
+                                form_data['last_name'])
+            self.safe_fill_field("input[name='email'], input#email", form_data['email'])
+            self.safe_fill_field("input[name='phone'], input#phone", form_data['phone'])
+            self.safe_fill_field("input[name='address'], input#address", form_data['address'])
+            self.safe_fill_field("input[name='city'], input#city", form_data['city'])
+            self.safe_fill_field("input[name='state'], input#state", form_data['state'])
+            self.safe_fill_field("input[name='zipCode'], input[name='zip'], input#zipCode, input#zip", 
+                                form_data['zip_code'])
+            
+            return True
+        except Exception as e:
+            messagebox.showerror("Automation Error", f"Failed to fill form: {str(e)}")
+            return False
+    
+    def safe_fill_field(self, selectors, value):
+        """Try multiple selector patterns to fill a field"""
+        if not value:
+            return
+            
+        selector_list = [s.strip() for s in selectors.split(',')]
+        for selector in selector_list:
+            try:
+                element = self.driver.find_element(By.CSS_SELECTOR, selector)
+                element.clear()
+                element.send_keys(value)
+                time.sleep(0.1)
+                return  # Successfully filled
+            except:
+                continue
+        
+        print(f"Could not fill field with selectors: {selectors}")
+    
+    def close(self):
+        if self.driver:
+            self.driver.quit()
+            self.driver = None
+
+# --- GUI Application (same as before) ---
+class DocumentExtractorApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Enhanced Document to Web Form Automator")
+        self.web_automator = WebAutomator()
+        self.current_data = {}
+        
+        # Create notebook (tabs)
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill='both', expand=True)
+        
+        # Create frames for each tab
+        self.create_document_tab()
+        self.create_automation_tab()
+        
+        # Handle window close
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+    
+    def create_document_tab(self):
+        """Create the document extraction tab"""
+        doc_frame = ttk.Frame(self.notebook)
+        self.notebook.add(doc_frame, text="Document Extraction")
+        
+        # Variables for file paths
+        self.pdf_path_var = tk.StringVar()
+        self.docx_path_var = tk.StringVar()
+        self.xml_path_var = tk.StringVar()
+        
+        # Main content frame
+        main_frame = ttk.Frame(doc_frame)
+        main_frame.pack(padx=10, pady=10, fill='both', expand=True)
+        
+        # Document type selection
+        type_frame = ttk.Frame(main_frame)
+        type_frame.pack(fill='x', pady=5)
+        
+        ttk.Button(type_frame, text="Upload PDF", command=self.upload_pdf).pack(side='left', padx=5)
+        ttk.Button(type_frame, text="Upload DOCX", command=self.upload_docx).pack(side='left', padx=5)
+        ttk.Button(type_frame, text="Upload XML", command=self.upload_xml).pack(side='left', padx=5)
+        
+        # Text display area
+        self.text_box = scrolledtext.ScrolledText(main_frame, wrap=tk.WORD, height=20)
+        self.text_box.pack(fill='both', expand=True, pady=5)
+        
+        # Action buttons
+        button_frame = ttk.Frame(main_frame)
+        button_frame.pack(fill='x', pady=5)
+        
+        ttk.Button(button_frame, text="Extract Text", command=self.extract_text).pack(side='left', padx=5)
+        ttk.Button(button_frame, text="Analyze Data", command=self.analyze_text).pack(side='left', padx=5)
+    
+    def create_automation_tab(self):
+        """Create the web automation tab"""
+        auto_frame = ttk.Frame(self.notebook)
+        self.notebook.add(auto_frame, text="Web Automation")
+        
+        # Form frame
+        form_frame = ttk.LabelFrame(auto_frame, text="Form Data", padding=10)
+        form_frame.pack(padx=10, pady=10, fill='both', expand=True)
+        
+        # Personal info fields
+        fields = [
+            ('first_name', 'First Name:'),
+            ('last_name', 'Last Name:'),
+            ('email', 'Email:'),
+            ('phone', 'Phone:'),
+            ('address', 'Address:'),
+            ('city', 'City:'),
+            ('state', 'State:'),
+            ('zip_code', 'ZIP Code:')
+        ]
+        
+        self.form_vars = {}
+        for i, (field, label) in enumerate(fields):
+            ttk.Label(form_frame, text=label).grid(row=i, column=0, sticky='w', padx=5, pady=2)
+            self.form_vars[field] = tk.StringVar()
+            ttk.Entry(form_frame, textvariable=self.form_vars[field]).grid(
+                row=i, column=1, sticky='ew', padx=5, pady=2)
+        
+        # URL frame
+        url_frame = ttk.LabelFrame(auto_frame, text="Website URL", padding=10)
+        url_frame.pack(padx=10, pady=10, fill='x')
+        
+        self.url_var = tk.StringVar(value="https://rennyinsurance-dfbbb.web.app/Home/homemain.html")
+        ttk.Entry(url_frame, textvariable=self.url_var).pack(fill='x', pady=2)
+        
+        # Buttons
+        button_frame = ttk.Frame(auto_frame)
+        button_frame.pack(padx=10, pady=10, fill='x')
+        
+        ttk.Button(button_frame, text="Use Extracted Data", command=self.use_extracted_data).pack(side='left', padx=5)
+        ttk.Button(button_frame, text="Fill Website Form", command=self.fill_website_form).pack(side='right', padx=5)
+        
+        # Configure grid weights
+        form_frame.columnconfigure(1, weight=1)
+    
+    # [Previous document functions remain the same...]
+    def upload_pdf(self):
+        file_path = filedialog.askopenfilename(filetypes=[("PDF Files", "*.pdf")])
+        if file_path:
+            self.pdf_path_var.set(file_path)
+            self.text_box.delete(1.0, tk.END)
+
+    def upload_docx(self):
+        file_path = filedialog.askopenfilename(filetypes=[("Word Documents", "*.docx")])
+        if file_path:
+            self.docx_path_var.set(file_path)
+            self.text_box.delete(1.0, tk.END)
+
+    def upload_xml(self):
+        file_path = filedialog.askopenfilename(filetypes=[("XML Files", "*.xml")])
+        if file_path:
+            self.xml_path_var.set(file_path)
+            self.text_box.delete(1.0, tk.END)
+
+    def extract_text(self):
+        """Extract text from the selected document"""
+        text = ""
+        if self.pdf_path_var.get():
+            text = extract_text_from_pdf(self.pdf_path_var.get())
+        elif self.docx_path_var.get():
+            text = extract_text_from_docx(self.docx_path_var.get())
+        elif self.xml_path_var.get():
+            text = extract_text_from_xml(self.xml_path_var.get())
+        else:
+            messagebox.showwarning("No Document", "Please upload a document first.")
+            return
+        
+        self.text_box.delete(1.0, tk.END)
+        self.text_box.insert(tk.END, text)
+
+    def analyze_text(self):
+        """Analyze the extracted text and store the data"""
+        text = self.text_box.get(1.0, tk.END)
+        if not text.strip():
+            messagebox.showwarning("No Text", "Please extract text first.")
+            return
+        
+        result, self.current_data = analyze_fields(text)
+        self.text_box.delete(1.0, tk.END)
+        self.text_box.insert(tk.END, result)
+    
+    def use_extracted_data(self):
+        """Populate form fields with extracted data"""
+        if not self.current_data:
+            messagebox.showwarning("No Data", "Please analyze a document first.")
+            return
+        
+        for field, var in self.form_vars.items():
+            if field in self.current_data:
+                var.set(self.current_data[field])
+    
+    def fill_website_form(self):
+        """Fill the website form with the provided data"""
+        url = self.url_var.get()
+        if not url.startswith(('http://', 'https://')):
+            messagebox.showerror("Invalid URL", "Please enter a valid URL starting with http:// or https://")
+            return
+        
+        form_data = {field: var.get() for field, var in self.form_vars.items()}
+        
+        if not any(form_data.values()):
+            messagebox.showwarning("No Data", "Please enter data or use extracted data first.")
+            return
+        
+        success = self.web_automator.fill_website_form(url, form_data)
+        if success:
+            messagebox.showinfo("Success", "Form filled successfully!")
+    
+    def on_close(self):
+        """Clean up when closing the application"""
+        self.web_automator.close()
+        self.root.destroy()
+
+# --- Run the application ---
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = DocumentExtractorApp(root)
+    root.mainloop()
